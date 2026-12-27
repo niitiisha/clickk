@@ -4,10 +4,6 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
-	<key>NSCameraUsageDescription</key>
-	<string>Click uses your camera to line up a pose and take photos.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Choose a reference photo to display over the camera preview.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -70,5 +66,17 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+
+	<!-- Click: camera access -->
+	<key>NSCameraUsageDescription</key>
+	<string>Click uses your camera so you can take photos while following a pose reference.</string>
+
+	<!-- Click: gallery access for choosing pose reference images -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Click needs access to your photos so you can choose a pose reference image.</string>
+
+	<!-- Click: save captured photos to the Photos app (NEW) -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Click saves the photos you take to your Photos library.</string>
 </dict>
 </plist>
