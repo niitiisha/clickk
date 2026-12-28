@@ -193,10 +193,15 @@ const Map<String, CameraProfile> _profilesById = {
   'iPhone18,4': _singleWithCrop, // Air
 };
 
-/// Profile for a model code. Unknown (newer) models use the latest Pro;
-/// on a real phone, onlyWith() then removes lenses it doesn't have.
+/// Model presets are for simulated previews and legacy sessions only.
+const kUnknownProfile = CameraProfile(
+  name: 'Unidentified camera',
+  stops: [ZoomStop(1, Lens.wide)],
+  maxZoom: 1,
+);
+
 CameraProfile profileForModel(String modelId) =>
-    _profilesById[modelId] ?? kLatestProProfile;
+    _profilesById[modelId] ?? kUnknownProfile;
 
 // ======================= Zoom helpers =======================
 

@@ -14,6 +14,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 import '../providers/overlay_provider.dart';
 import '../services/device_tilt.dart';
 import '../services/lens.dart';
+import '../services/ios_zoom.dart';
 import '../services/photo_cropper.dart';
 import '../services/pinch_bus.dart'; // CHANGED: PINCH FIX
 import '../widgets/camera_settings_panel.dart';
@@ -57,10 +58,19 @@ class _CameraScreenState extends State<CameraScreen>
   Lens _lens = Lens.wide;
 
   String _modelId = '';
-  CameraProfile _backProfile = kLatestProProfile;
+  CameraProfile _backProfile = kUnknownProfile;
+  CameraDescription? _combinedRear;
+  IOSZoom? _rearZoom, _frontZoom;
+  IOSZoom? get _nativeZoom => _usingFront ? _frontZoom : _rearZoom;
 
   CameraController? _controller;
   bool _isLoading = true;
+
+  bool get _namedLenses =>
+      !_usingFront &&
+      _combinedRear == null &&
+      _backProfile.name == kUnknownProfile.name &&
+      _backCameras.length > 1;
 
   // ---------- Zoom ----------
   double _zoom = 1.0;
@@ -143,19 +153,27 @@ class _CameraScreenState extends State<CameraScreen>
   bool get _demoMode => !_hasCameras;
   bool get _canFlip => _frontCamera != null && _backCameras.isNotEmpty;
 
-  CameraProfile get _profile => _usingFront ? kFrontProfile : _backProfile;
+  CameraProfile get _profile =>
+      _nativeZoom?.profile ?? (_usingFront ? kFrontProfile : _backProfile);
 
   double get _minZoom => _profile.minZoom;
   double get _maxZoom => _profile.maxZoom;
 
   CameraDescription? get _activeCamera {
     if (_usingFront) return _frontCamera;
-    return _backCameras[_lens] ??
+    return _combinedRear ??
+        _backCameras[_lens] ??
         _backCameras[Lens.wide] ??
         (_backCameras.isEmpty ? null : _backCameras.values.first);
   }
 
   double _controllerZoom() {
+    final native = _nativeZoom;
+    if (native != null) {
+      return native
+          .sensorZoom(_zoom)
+          .clamp(_controllerMinZoom, _controllerMaxZoom);
+    }
     final factor = _profile.lensFactor(_lens);
     return (_zoom / factor)
         .clamp(_controllerMinZoom, _controllerMaxZoom)
@@ -163,6 +181,7 @@ class _CameraScreenState extends State<CameraScreen>
   }
 
   Future<String> _readModelId() async {
+    if (!Platform.isIOS) return 'unknown';
     final simulatorModel = Platform.environment['SIMULATOR_MODEL_IDENTIFIER'];
     if (simulatorModel != null && simulatorModel.isNotEmpty) {
       return simulatorModel;
@@ -219,7 +238,14 @@ class _CameraScreenState extends State<CameraScreen>
     if (!_hasCameras) {
       if (!mounted) return;
       setState(() {
-        _backProfile = modelProfile;
+        // Explicit preview fixture for inspecting the dial without hardware.
+        _backProfile = const bool.fromEnvironment('CLICK_LENS_DEMO')
+            ? CameraProfile(
+                name: 'Sample lenses',
+                stops: kLatestProProfile.stops,
+                maxZoom: kLatestProProfile.maxZoom,
+              )
+            : modelProfile;
         _isLoading = false;
       });
       return;
@@ -229,16 +255,23 @@ class _CameraScreenState extends State<CameraScreen>
         ? modelProfile
         : modelProfile.onlyWith(_backCameras.keys.toSet());
 
+    if (Platform.isIOS && _backCameras.isNotEmpty) {
+      _combinedRear = await IOSZoom.combined(_backCameras.values.first);
+    }
+    if (!mounted) return;
     if (_backCameras.isEmpty) _usingFront = true;
     _lens = _profile.lenses.contains(Lens.wide)
         ? Lens.wide
         : _profile.stops.first.lens;
-    _zoom = _usingFront ? 1.0 : _profile.lensFactor(_lens);
+    _zoom = _usingFront || _combinedRear != null
+        ? 1.0
+        : _profile.lensFactor(_lens);
 
     await _startCamera(_activeCamera!);
   }
 
   Future<void> _startCamera(CameraDescription camera) async {
+    if (!mounted) return;
     final oldController = _controller;
 
     setState(() {
@@ -259,6 +292,10 @@ class _CameraScreenState extends State<CameraScreen>
       debugPrint('Camera failed to start: ${e.code}');
       await newController.dispose();
       if (!mounted) return;
+      if (camera == _combinedRear && !e.code.contains('Access')) {
+        await _usePhysicalCamera();
+        return;
+      }
       setState(() => _isLoading = false);
       return;
     }
@@ -277,9 +314,50 @@ class _CameraScreenState extends State<CameraScreen>
       debugPrint('Could not apply camera settings: ${e.code}');
     }
 
+    _controllerMinZoom = _controllerMaxZoom = 1;
+    if (_usingFront) {
+      _frontZoom = null;
+    } else {
+      _rearZoom = null;
+    }
     try {
       _controllerMinZoom = await newController.getMinZoomLevel();
       _controllerMaxZoom = await newController.getMaxZoomLevel();
+      if (Platform.isIOS &&
+          (_usingFront ||
+              camera == _combinedRear ||
+              _backCameras.length == 1)) {
+        final scale = await IOSZoom.read(
+          camera.name,
+          _controllerMinZoom,
+          _controllerMaxZoom,
+        );
+        if (_usingFront) {
+          _frontZoom = scale;
+        } else {
+          _rearZoom = scale;
+        }
+      }
+    } on CameraException catch (e) {
+      debugPrint('Could not read zoom limits: ${e.code}');
+    }
+    if (camera == _combinedRear && (_rearZoom?.profile.stops.length ?? 0) < 2) {
+      await newController.dispose();
+      await _usePhysicalCamera();
+      return;
+    }
+    if (_nativeZoom == null &&
+        !_usingFront &&
+        _backProfile.name == kUnknownProfile.name) {
+      _backProfile = CameraProfile(
+        name: kUnknownProfile.name,
+        stops: [ZoomStop(1, _lens)],
+        maxZoom: _controllerMaxZoom < 1 ? 1 : _controllerMaxZoom,
+      );
+    }
+    if (_nativeZoom != null) _lens = Lens.wide;
+    _zoom = _zoom.clamp(_minZoom, _maxZoom);
+    try {
       await newController.setZoomLevel(_controllerZoom());
     } on CameraException catch (e) {
       debugPrint('Could not set zoom: ${e.code}');
@@ -309,7 +387,18 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  Future<void> _usePhysicalCamera() async {
+    _combinedRear = null;
+    _rearZoom = null;
+    _lens = _backCameras.containsKey(Lens.wide)
+        ? Lens.wide
+        : _backCameras.keys.first;
+    _zoom = _backProfile.lensFactor(_lens);
+    if (mounted) await _startCamera(_activeCamera!);
+  }
+
   Future<void> _setZoom(double value) async {
+    if (_isLoading && _namedLenses) return;
     final target = value.clamp(_minZoom, _maxZoom).toDouble();
     final wantedLens = _usingFront ? _lens : lensForZoom(target, _profile);
 
@@ -343,7 +432,9 @@ class _CameraScreenState extends State<CameraScreen>
     _lens = _backProfile.lenses.contains(Lens.wide)
         ? Lens.wide
         : _backProfile.stops.first.lens;
-    _zoom = _usingFront ? 1.0 : _backProfile.lensFactor(_lens);
+    _zoom = _usingFront || _combinedRear != null
+        ? 1.0
+        : _backProfile.lensFactor(_lens);
 
     await _startCamera(_activeCamera!);
   }
@@ -725,13 +816,50 @@ class _CameraScreenState extends State<CameraScreen>
             left: 0,
             width: screenWidth,
             height: frameHeight,
-            child: ZoomControls(
-              zoom: _zoom,
-              profile: _profile,
-              onZoomChanged: _setZoom,
-              dialBase: dialBase - frameTop,
-              lensButtonsLift: lensButtonsLift,
-            ),
+            child: _namedLenses
+                ? Stack(
+                    children: [
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: frameBottom - dialBase + lensButtonsLift,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            for (final lens in Lens.values)
+                              if (_backCameras.containsKey(lens))
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    backgroundColor: Colors.black54,
+                                    foregroundColor: _lens == lens
+                                        ? kCameraYellow
+                                        : Colors.white,
+                                  ),
+                                  onPressed: _isLoading || _isCapturing
+                                      ? null
+                                      : () {
+                                          _lens = lens;
+                                          _zoom = 1;
+                                          _startCamera(_backCameras[lens]!);
+                                        },
+                                  child: Text(switch (lens) {
+                                    Lens.ultraWide => 'Ultra',
+                                    Lens.wide => 'Main',
+                                    Lens.telephoto => 'Tele',
+                                  }),
+                                ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  )
+                : ZoomControls(
+                    zoom: _zoom,
+                    profile: _profile,
+                    onZoomChanged: _setZoom,
+                    dialBase: dialBase - frameTop,
+                    lensButtonsLift: lensButtonsLift,
+                  ),
           ),
 
           // Layer 3: top bar

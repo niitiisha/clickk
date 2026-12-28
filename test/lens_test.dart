@@ -1,4 +1,5 @@
 import 'package:click/services/lens.dart';
+import 'package:click/services/ios_zoom.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -23,8 +24,42 @@ void main() {
     expect([for (final s in p.stops) s.factor], [0.5, 1, 3]);
   });
 
-  test('unknown newer model falls back to the latest Pro', () {
-    expect(profileForModel('iPhone99,1'), kLatestProProfile);
+  test('unknown devices do not inherit Pro zoom levels', () {
+    for (final name in ['iPhone99,1', 'unknown']) {
+      final p = profileForModel(name);
+      expect(p.stops.map((s) => s.factor), [1]);
+      expect(p.maxZoom, 1);
+      expect(p.mmFor(1), isNull);
+    }
+  });
+
+  test(
+    'triple camera normalizes wide to 1x and switches at reported stops',
+    () {
+      final z = IOSZoom.fromSensor(1, 30, .5, [1, 2, 10, 4, 4, 35])!;
+      expect(z.profile.stops.map((s) => s.factor), [.5, 1, 2, 5]);
+      expect(z.sensorZoom(1), 2);
+      expect(z.sensorZoom(.1), 1);
+      expect(z.sensorZoom(50), 30);
+      expect(z.profile.maxZoom, 15);
+    },
+  );
+
+  test('wide and telephoto can exist without ultra wide', () {
+    final p = IOSZoom.fromSensor(1, 10, 1, [1, 3])!.profile;
+    expect(p.stops.map((s) => s.factor), [1, 3]);
+  });
+
+  test('single camera never invents a crop or a telephoto stop', () {
+    final p = IOSZoom.fromSensor(1, 6, 1, [1])!.profile;
+    expect(p.stops.single.factor, 1);
+    expect(p.maxZoom, 6);
+  });
+
+  test('invalid metadata never reaches the logarithmic dial', () {
+    expect(IOSZoom.fromSensor(0, 6, 1, []), isNull);
+    expect(IOSZoom.fromSensor(1, 6, double.nan, []), isNull);
+    expect(IOSZoom.fromSensor(1, .5, 1, []), isNull);
   });
 
   test('missing telephoto removes 4× and 8×', () {
