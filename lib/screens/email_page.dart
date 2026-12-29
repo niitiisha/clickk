@@ -1,122 +1,214 @@
-import 'account_password.dart';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-const _blue = Color(0xff00a5eb);
+Future<void> _send(String address) =>
+    Supabase.instance.client.auth.signInWithOtp(
+      email: address,
+      shouldCreateUser: true,
+      emailRedirectTo: 'com.nitisha.click://login-callback/',
+    );
 
-class EmailPage extends StatefulWidget {
-  const EmailPage();
-  @override
-  State<EmailPage> createState() => EmailPageState();
+Future<bool> _verify(String address, String code) async {
+  final result = await Supabase.instance.client.auth.verifyOTP(
+    email: address,
+    token: code,
+    type: OtpType.email,
+  );
+  return result.session != null;
 }
 
-class EmailPageState extends State<EmailPage> {
-  final email = TextEditingController(), password = TextEditingController();
-  bool create = false, busy = false;
-  String? message;
+class EmailPage extends StatefulWidget {
+  const EmailPage({super.key, this.send = _send, this.verify = _verify});
+  final Future<void> Function(String) send;
+  final Future<bool> Function(String, String) verify;
+  @override
+  State<EmailPage> createState() => _EmailPageState();
+}
+
+class _EmailPageState extends State<EmailPage> {
+  final email = TextEditingController(), code = TextEditingController();
+  String? sentTo, error;
+  bool busy = false;
+  Timer? timer;
+  int seconds = 0;
+  StreamSubscription<AuthState>? listener;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.send == _send) {
+      listener = Supabase.instance.client.auth.onAuthStateChange.listen(
+        (event) {
+          if (event.event == AuthChangeEvent.signedIn &&
+              event.session != null) {
+            finish();
+          }
+        },
+        onError: (Object _) {
+          if (mounted) {
+            setState(() => error = 'Sign-in failed. Request a new code.');
+          }
+        },
+      );
+    }
+  }
+
+  void finish() {
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.pop(context);
+    }
+  }
+
   @override
   void dispose() {
+    listener?.cancel();
+    timer?.cancel();
     email.dispose();
-    password.dispose();
+    code.dispose();
     super.dispose();
   }
 
-  Future<void> submit() async {
-    if (busy) return;
-    final address = email.text.trim();
-    if (!address.contains('@') || password.text.isEmpty) {
-      setState(() => message = 'Enter your email and password.');
+  void cooldown() {
+    timer?.cancel();
+    seconds = 60;
+    timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      setState(() => seconds--);
+      if (seconds == 0) t.cancel();
+    });
+  }
+
+  Future<void> submit({bool resend = false}) async {
+    if (busy || (resend && seconds > 0)) return;
+    final address = sentTo ?? email.text.trim();
+    final checking = sentTo != null && !resend;
+    final token = code.text.trim();
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(address)) {
+      setState(() => error = 'Enter a valid email address.');
       return;
     }
-    if (create) {
-      final issue = newPasswordError(password.text, password.text);
-      if (issue != null) {
-        setState(() => message = issue);
-        return;
-      }
+    if (checking && token.length < 6) {
+      setState(() => error = 'Enter the full code from your email.');
+      return;
     }
     setState(() {
       busy = true;
-      message = null;
+      error = null;
     });
     try {
-      final auth = Supabase.instance.client.auth;
-      final result = create
-          ? await auth.signUp(
-              email: address,
-              password: password.text,
-              emailRedirectTo: 'com.nitisha.click://login-callback/',
-            )
-          : await auth.signInWithPassword(
-              email: address,
-              password: password.text,
-            );
-      if (!mounted) return;
-      if (result.session != null) {
-        Navigator.pop(context);
-        return;
+      if (checking) {
+        if (await widget.verify(address, token)) {
+          finish();
+        } else {
+          error = 'Check the code or request a new one.';
+        }
+      } else {
+        await widget.send(address);
+        if (!mounted) return;
+        sentTo = address;
+        code.clear();
+        cooldown();
       }
-      message = 'Check your email to confirm your account, then sign in.';
-      create = false;
     } on AuthException catch (e) {
-      message = e.message;
+      error = e.statusCode == '429'
+          ? 'Too many attempts. Please wait before trying again.'
+          : checking
+          ? 'Invalid or expired code. Check it or request a new one.'
+          : 'Could not send the email. Check the address and try again.';
     } catch (_) {
-      message = 'Check your connection and try again.';
+      error = 'Check your connection and try again.';
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(create ? 'Create account' : 'Sign in to Click')),
-    body: ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        TextField(
-          controller: email,
-          keyboardType: TextInputType.emailAddress,
-          autocorrect: false,
-          decoration: const InputDecoration(labelText: 'Email'),
+  Widget build(BuildContext context) {
+    final checking = sentTo != null;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Sign in to Click')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            Text(
+              checking ? 'Check your inbox' : 'Continue with email',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              checking
+                  ? 'Enter the one-time code sent to $sentTo. If you received a sign-in link instead, open it on this phone.'
+                  : 'We’ll send a one-time sign-in email. New to Click? Verifying your email creates your account.',
+            ),
+            const SizedBox(height: 24),
+            TextField(
+              key: ValueKey(checking),
+              controller: checking ? code : email,
+              enabled: !busy,
+              autocorrect: false,
+              keyboardType: checking
+                  ? TextInputType.number
+                  : TextInputType.emailAddress,
+              autofillHints: [
+                checking ? AutofillHints.oneTimeCode : AutofillHints.email,
+              ],
+              inputFormatters: checking
+                  ? [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(10),
+                    ]
+                  : null,
+              decoration: InputDecoration(
+                labelText: checking ? 'One-time code' : 'Email',
+                border: const OutlineInputBorder(),
+                errorText: error,
+                errorMaxLines: 4,
+              ),
+              onSubmitted: (_) => submit(),
+            ),
+            const SizedBox(height: 20),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xff00a5eb),
+                foregroundColor: Colors.black,
+                minimumSize: const Size(0, 52),
+              ),
+              onPressed: busy ? null : () => submit(),
+              child: Text(
+                busy
+                    ? 'Please wait…'
+                    : checking
+                    ? 'Verify code'
+                    : 'Send code',
+              ),
+            ),
+            if (checking) ...[
+              TextButton(
+                onPressed: busy || seconds > 0
+                    ? null
+                    : () => submit(resend: true),
+                child: Text(
+                  seconds > 0 ? 'Resend in ${seconds}s' : 'Resend code',
+                ),
+              ),
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () => setState(() {
+                        timer?.cancel();
+                        sentTo = null;
+                        code.clear();
+                        error = null;
+                      }),
+                child: const Text('Use a different email'),
+              ),
+            ],
+          ],
         ),
-        TextField(
-          controller: password,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          decoration: InputDecoration(
-            labelText: create ? 'Password (12+ characters)' : 'Password',
-          ),
-        ),
-        const SizedBox(height: 24),
-        if (message != null) Text(message!),
-        FilledButton(
-          onPressed: busy ? null : submit,
-          style: FilledButton.styleFrom(
-            backgroundColor: _blue,
-            foregroundColor: Colors.black,
-          ),
-          child: Text(
-            busy
-                ? 'Please wait…'
-                : create
-                ? 'Create account'
-                : 'Sign in',
-          ),
-        ),
-        TextButton(
-          onPressed: busy
-              ? null
-              : () => setState(() {
-                  create = !create;
-                  message = null;
-                }),
-          child: Text(
-            create ? 'Already registered? Sign in' : 'Create an account',
-          ),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

@@ -5,10 +5,10 @@ import 'dart:ui' as ui;
 
 import 'package:image/image.dart' as img;
 
-const accountPoseLimit = 20;
+const accountPoseLimit = 30;
 const maxCloudBytes = 400000;
 const poseLimitMessage =
-    'You can save up to 20 poses. Delete a pose to add another.';
+    'You can save up to $accountPoseLimit poses across all collections. Delete a pose to add another.';
 
 class PoseLimitReached implements Exception {
   const PoseLimitReached();

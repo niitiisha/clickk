@@ -1,4 +1,3 @@
-import 'account_password.dart';
 import 'login_sheet.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -316,18 +315,6 @@ class _AccountTileState extends State<_AccountTile> {
                   user!.email!,
                   style: const TextStyle(color: _muted),
                 ),
-              ),
-            if (user?.emailConfirmedAt != null)
-              TextButton.icon(
-                onPressed: busy
-                    ? null
-                    : () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const AccountPassword(),
-                        ),
-                      ),
-                icon: const Icon(Icons.lock_outline),
-                label: const Text('Set or change password'),
               ),
             FilledButton.icon(
               style: FilledButton.styleFrom(

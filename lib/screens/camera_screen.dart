@@ -1124,99 +1124,106 @@ class _CameraScreenState extends State<CameraScreen>
     final compact = MediaQuery.sizeOf(context).width < 390;
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 16, vertical: 8),
-      child: Row(
+      child: Stack(
+        alignment: Alignment.center,
         children: [
-          LiquidPress(
-            enabled: overlay.hasReference, // No wobble while disabled
-            child: Container(
-              decoration: const BoxDecoration(
-                color: pillColor,
-                shape: BoxShape.circle,
-              ),
-              child: IconButton(
-                onPressed: overlay.hasReference ? overlay.toggleOverlay : null,
-                icon: _Rotating(
-                  turns: turns,
-                  child: Icon(
-                    overlay.showOverlay
-                        ? CupertinoIcons.eye
-                        : CupertinoIcons.eye_slash,
-                  ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: LiquidPress(
+              enabled: overlay.hasReference, // No wobble while disabled
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: pillColor,
+                  shape: BoxShape.circle,
                 ),
-                color: Colors.white,
-                disabledColor: Colors.white,
-                tooltip: 'Show or hide reference',
-              ),
-            ),
-          ),
-          Expanded(
-            child: Align(
-              alignment: Alignment.center,
-              child: LiquidPress(
-                stretch: 0.1, // Wide button: smaller stretch looks better
-                child: TextButton(
-                  onPressed: _pickReference,
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    backgroundColor: pillColor,
-                    shape: const StadiumBorder(),
-                    padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 12),
-                    minimumSize: const Size(44, 48),
-                  ),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.add_photo_alternate_outlined,
-                          size: compact ? 22 : 28,
-                        ),
-                        SizedBox(width: compact ? 4 : 8),
-                        Text(
-                          overlay.hasReference ? 'Change pose' : 'Add pose',
-                          maxLines: 1,
-                        ),
-                      ],
+                child: IconButton(
+                  onPressed: overlay.hasReference
+                      ? overlay.toggleOverlay
+                      : null,
+                  icon: _Rotating(
+                    turns: turns,
+                    child: Icon(
+                      overlay.showOverlay
+                          ? CupertinoIcons.eye
+                          : CupertinoIcons.eye_slash,
                     ),
                   ),
+                  color: Colors.white,
+                  disabledColor: Colors.white,
+                  tooltip: 'Show or hide reference',
                 ),
               ),
             ),
           ),
-          LiquidPress(
-            stretch: 0.1,
-            child: Container(
-              decoration: BoxDecoration(
-                color: pillColor,
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    onPressed: _cycleFlash,
-                    icon: _Rotating(
-                      turns: turns,
-                      child: Icon(flashIcon(_flashMode)),
-                    ),
-                    color: _flashMode == FlashMode.off
-                        ? Colors.white
-                        : kCameraYellow,
-                    tooltip: 'Flash ${flashLabel(_flashMode)}',
-                  ),
-                  IconButton(
-                    onPressed: _toggleMenu,
-                    icon: _Rotating(
-                      turns: turns,
-                      child: Icon(
-                        _menuOpen ? CupertinoIcons.xmark : Icons.apps,
+          Align(
+            alignment: Alignment.center,
+            child: LiquidPress(
+              stretch: 0.1, // Wide button: smaller stretch looks better
+              child: TextButton(
+                onPressed: _pickReference,
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  backgroundColor: pillColor,
+                  shape: const StadiumBorder(),
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 12),
+                  minimumSize: const Size(44, 48),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.add_photo_alternate_outlined,
+                        size: compact ? 22 : 28,
                       ),
-                    ),
-                    color: Colors.white,
-                    tooltip: 'Camera settings',
+                      SizedBox(width: compact ? 6 : 12),
+                      Text(
+                        overlay.hasReference ? 'Change pose' : 'Add pose',
+                        maxLines: 1,
+                      ),
+                    ],
                   ),
-                ],
+                ),
+              ),
+            ),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: LiquidPress(
+              stretch: 0.1,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: pillColor,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      onPressed: _cycleFlash,
+                      icon: _Rotating(
+                        turns: turns,
+                        child: Icon(flashIcon(_flashMode)),
+                      ),
+                      color: _flashMode == FlashMode.off
+                          ? Colors.white
+                          : kCameraYellow,
+                      tooltip: 'Flash ${flashLabel(_flashMode)}',
+                    ),
+                    IconButton(
+                      onPressed: _toggleMenu,
+                      icon: _Rotating(
+                        turns: turns,
+                        child: Icon(
+                          _menuOpen ? CupertinoIcons.xmark : Icons.apps,
+                        ),
+                      ),
+                      color: Colors.white,
+                      tooltip: 'Camera settings',
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

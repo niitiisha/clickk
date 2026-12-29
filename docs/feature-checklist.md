@@ -97,5 +97,9 @@ The original app has placeholders for mobile, email, birth date, anniversary and
 ## Security and account capacity
 - [x] Check local, batch and linked imports against the account limit and test JPEG size.
 - [x] Run a rollback-only storage policy test with a synthetic identity.
-- [ ] Verify email delivery and password updates on a test account.
+- [x] Widget test for one-time code entry, retry, resend, changing addresses and successful verification with simulated responses.
+- [ ] Verify real code delivery for new and returning users and sign-in from Welcome and Profile.
 - [ ] Test two-device sync at capacity, including delete and replace.
+
+- [x] Provider test caps signed-in imports at 30 across collections and frees a slot on deletion.
+- [ ] Verify a 30-pose library on a second device.
