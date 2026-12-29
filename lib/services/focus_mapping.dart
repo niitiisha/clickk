@@ -12,8 +12,10 @@ Offset framePointToCameraPoint({
   if (frame.isEmpty || preview.isEmpty) return const Offset(0.5, 0.5);
 
   // Same maths as BoxFit.cover
-  final scale =
-      math.max(frame.width / preview.width, frame.height / preview.height);
+  final scale = math.max(
+    frame.width / preview.width,
+    frame.height / preview.height,
+  );
   final drawnWidth = preview.width * scale;
   final drawnHeight = preview.height * scale;
 

@@ -9,7 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 // Enter Click's numeric Apple ID from App Store Connect before release.
 // This is the app's ID, not your Apple Account or bundle ID.
-const _appStoreId = '';//remind me to add the app store id before release
+const _appStoreId = ''; //remind me to add the app store id before release
 
 // This checks the India storefront. Change it if you launch elsewhere.
 const _storeCountry = 'in';
@@ -65,7 +65,7 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
       }
     } catch (error) {
       // Being offline should never stop the Profile page from opening.
-      debugPrint('Click update check failed: $error');
+      debugPrint('Click update check failed');
     }
 
     return null;
@@ -104,7 +104,7 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
         return;
       }
     } catch (error) {
-      debugPrint('Could not open the App Store app: $error');
+      debugPrint('Could not open the App Store app');
     }
 
     // Fall back to the public listing if the native app cannot open.
@@ -113,7 +113,7 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
         return;
       }
     } catch (error) {
-      debugPrint('Could not open the App Store listing: $error');
+      debugPrint('Could not open the App Store listing');
     }
 
     if (!mounted) return;

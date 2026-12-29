@@ -1,3 +1,7 @@
+import 'account_password.dart';
+import 'login_sheet.dart';
+
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -38,20 +42,40 @@ class ProfileScreen extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
-            Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: IconButton(
-                onPressed: onBack,
-                tooltip: 'Back to camera',
-                style: IconButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size.square(35),
-                  shape: const CircleBorder(
-                    side: BorderSide(color: _borderColor),
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                if (settings.username.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 52),
+                    child: Text(
+                      settings.username.toLowerCase(),
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color.fromARGB(255, 255, 255, 255),
+                        fontWeight: FontWeight.w900,
+                        fontSize: 24,
+                      ),
+                    ),
+                  ),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: IconButton(
+                    onPressed: onBack,
+                    tooltip: 'Back to camera',
+                    style: IconButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.square(35),
+                      shape: const CircleBorder(
+                        side: BorderSide(color: _borderColor),
+                      ),
+                    ),
+                    icon: const Icon(CupertinoIcons.arrow_right, size: 23),
                   ),
                 ),
-                icon: const Icon(CupertinoIcons.arrow_right, size: 23),
-              ),
+              ],
             ),
             const SizedBox(height: 16),
             _ProfileCard(
@@ -82,6 +106,7 @@ class ProfileScreen extends StatelessWidget {
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
+
                             const SizedBox(height: 4),
                             const Row(
                               mainAxisSize: MainAxisSize.min,
@@ -155,26 +180,8 @@ class ProfileScreen extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const ClickCardTitle('More'),
-                  ListTile(
-                    enabled: onLogout != null,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 4,
-                    ),
-                    leading: Icon(
-                      Icons.logout,
-                      color: onLogout == null ? _muted : _logoutColor,
-                    ),
-                    title: Text(
-                      'Log out',
-                      style: TextStyle(
-                        color: onLogout == null ? _muted : _logoutColor,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    onTap: onLogout,
-                  ),
+                  const ClickCardTitle('Account'),
+                  _AccountTile(onLogout: onLogout),
                 ],
               ),
             ),
@@ -251,4 +258,92 @@ class _RowDivider extends StatelessWidget {
       color: _borderColor,
     );
   }
+}
+
+class _AccountTile extends StatefulWidget {
+  const _AccountTile({this.onLogout});
+  final VoidCallback? onLogout;
+  @override
+  State<_AccountTile> createState() => _AccountTileState();
+}
+
+class _AccountTileState extends State<_AccountTile> {
+  final auth = Supabase.instance.client.auth;
+  bool busy = false;
+  Future<void> changeAccount() async {
+    if (busy) return;
+    final loggingOut = auth.currentSession != null;
+    setState(() => busy = true);
+    try {
+      if (loggingOut) {
+        if (!await confirmGalleryReset(context, logout: true) || !mounted)
+          return;
+        await auth.signOut(scope: SignOutScope.local);
+        if (mounted) widget.onLogout?.call();
+      } else {
+        await showLoginOptions(context);
+      }
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              loggingOut
+                  ? 'Could not log out. Please try again.'
+                  : 'Google sign-in failed. Please try again.',
+            ),
+          ),
+        );
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder(
+    stream: auth.onAuthStateChange,
+    builder: (context, snapshot) {
+      final user = auth.currentSession?.user;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (user?.email != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                  user!.email!,
+                  style: const TextStyle(color: _muted),
+                ),
+              ),
+            if (user?.emailConfirmedAt != null)
+              TextButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const AccountPassword(),
+                        ),
+                      ),
+                icon: const Icon(Icons.lock_outline),
+                label: const Text('Set or change password'),
+              ),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 50),
+                backgroundColor: user == null
+                    ? const Color(0xff00a5eb)
+                    : _logoutColor.withValues(alpha: .12),
+                foregroundColor: user == null ? Colors.black : _logoutColor,
+              ),
+              onPressed: busy ? null : changeAccount,
+              icon: Icon(user == null ? Icons.login : Icons.logout),
+              label: Text(user == null ? 'Login' : 'Log out'),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }

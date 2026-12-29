@@ -1,0 +1,2 @@
+# Profile names
+Click writes only click_display_name in Auth metadata. The private click_admin.profiles view joins Google identity fields and optional case-insensitive unique usernames. Verified separate names in the dashboard after filling an existing blank name. No username picker yet. 46 Flutter tests passed and the simulator build launched. Editing through the simulator and checking the subsequent dashboard refresh remains a manual test.

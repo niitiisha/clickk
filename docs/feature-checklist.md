@@ -73,3 +73,29 @@ Reference files include screens/profile_screen.dart, screens/edit_profile_screen
 ## Separate backlog
 
 The original app has placeholders for mobile, email, birth date, anniversary and gender. Log out is disabled without an account callback. The camera panel’s additional settings action only displays a message. Treat completing these as new work. Extra avatars, pose folders, favorites and moving or resizing the overlay are proposals.
+
+## Account libraries
+- [x] Test library merging, explicit deletion and invalid filenames in unit tests.
+- [ ] Confirm both email links and verify the same library after changing email.
+- [ ] Check two phones, offline changes and isolation across accounts with test images.
+
+## Guest limits and camera sessions
+- [x] Test the six-pose cap and slot reuse after deletion.
+- [x] Test gallery isolation and cancellation with temporary files.
+- [ ] Verify the Photos warning with permissions denied and a successful manual export on iPhone.
+
+## Profile details
+- [x] Test signed-in profile restoration, cleared fields and guest isolation with a simulated store.
+- [ ] Verify edits from a physical phone and confirm a second account cannot read them.
+
+## Usernames
+- [x] Verify the starter handle matches Supabase on simulator launch.
+- [ ] Check a rename and collision with two signed-in test accounts.
+
+- [x] Widget test for typing, stale username responses and connection failures.
+
+## Security and account capacity
+- [x] Check local, batch and linked imports against the account limit and test JPEG size.
+- [x] Run a rollback-only storage policy test with a synthetic identity.
+- [ ] Verify email delivery and password updates on a test account.
+- [ ] Test two-device sync at capacity, including delete and replace.

@@ -48,3 +48,28 @@ app.*.map.json
 .widget_preview/
 
 /android/build/
+
+# Local development, signing and runtime secrets
+.vscode/
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.pfx
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.keystore
+*.jks
+key.properties
+**/GoogleService-Info.plist
+**/google-services.json
+**/service-account*.json
+**/client_secret*.json
+supabase/.temp/
+supabase/.branches/
+*.sqlite*
+*.ipa
+*.xcarchive/

@@ -1,13 +1,16 @@
 import 'dart:io';
 
+import '../services/photo_storage.dart';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
 
 class SaveToPhotosButton extends StatefulWidget {
-  const SaveToPhotosButton({super.key, required this.photo});
+  const SaveToPhotosButton({super.key, this.shot = false, required this.photo});
 
   final File photo;
+  final bool shot;
 
   @override
   State<SaveToPhotosButton> createState() => _SaveToPhotosButtonState();
@@ -26,10 +29,11 @@ class _SaveToPhotosButtonState extends State<SaveToPhotosButton> {
 
     try {
       await Gal.putImage(photo.path);
+      if (widget.shot) await PhotoStorage.markSaved(photo);
       if (!mounted) return;
       _showMessage('Saved to Photos');
     } catch (error) {
-      debugPrint('Could not save photo: $error');
+      debugPrint('Could not save photo');
       if (!mounted) return;
       _showMessage('Could not save to Photos. The image is still in Click.');
     } finally {

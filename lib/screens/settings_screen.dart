@@ -16,7 +16,7 @@ const _trayBackground = Color.fromARGB(255, 11, 12, 16);
 const _sectionCardColor = Color.fromRGBO(29, 31, 33, 1);
 const _sectionCardBorder = Color.fromRGBO(48, 50, 53, 1);
 
-// Add future avatars here. Empty slots are filled automatically.
+// Retain existing icon IDs for profiles saved before portraits were added.
 const _avatars = <String, (IconData, Color, String)>{
   'camera': (Icons.photo_camera, Color(0xFFC9B5FF), 'Camera'),
   'film': (Icons.camera_roll, Color(0xFFFFB85C), 'Film roll'),
@@ -25,6 +25,76 @@ const _avatars = <String, (IconData, Color, String)>{
   'flash': (Icons.flash_on, Color(0xFFFF8983), 'Flash'),
   'mountains': (Icons.landscape, Color(0xFFFFD75D), 'Mountains'),
 };
+
+// Stable IDs identify the tile on each sheet, independent of tray order.
+const portraitOptions = <String, String>{
+  'f12': 'Silver earrings',
+  'f5': 'Rose scarf',
+  'f14': 'Daisy hat',
+  'a4': 'Blue hoodie',
+  'f9': 'Star earrings',
+  'f4': 'Gold braids',
+  'a6': 'Black shades',
+  'f15': 'White headband',
+  'f13': 'Lime headphones',
+  'a2': 'Cream headphones',
+  'f10': 'Navy turban',
+  'a5': 'Orange beanie',
+  'a3': 'Flower hat',
+  'f8': 'Mint clips',
+  'f6': 'Pink waves',
+  'f3': 'Copper curls',
+  'f1': 'Lavender buns',
+  'a0': 'Silver star',
+  'f2': 'Gold frames',
+  'f11': 'Top knot',
+  'a1': 'Bubblegum',
+  'f0': 'Yellow shades',
+  'a7': 'Blue cap',
+  'f7': 'Purple sweater',
+};
+
+/// View a single tile. All badges share Flutter's two cached images.
+class _Portrait extends StatelessWidget {
+  const _Portrait(this.id, this.size);
+  final String id;
+  final double size;
+  @override
+  Widget build(BuildContext context) {
+    final angled = id.startsWith('a');
+    final index = int.parse(id.substring(1));
+    final col = index % 4;
+    final row = index ~/ 4;
+    // The first sheet has circular artwork with captions below each portrait.
+    final x = angled
+        ? const [228.0, 630.0, 1033.0, 1437.0][col]
+        : (col + .5) * 313.5;
+    final y = angled ? const [216.0, 671.0][row] : (row + .5) * 313.5;
+    final scale = size / (angled ? 375 : 309);
+    return ClipOval(
+      child: SizedBox.square(
+        dimension: size,
+        child: Stack(
+          children: [
+            Positioned(
+              left: size / 2 - x * scale,
+              top: size / 2 - y * scale,
+              width: (angled ? 1672 : 1254) * scale,
+              height: (angled ? 941 : 1254) * scale,
+              child: Image.asset(
+                angled
+                    ? 'assets/avatars/angled.png'
+                    : 'assets/avatars/front.png',
+                excludeFromSemantics: true,
+                fit: BoxFit.fill,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -37,7 +107,7 @@ class SettingsScreen extends StatelessWidget {
     try {
       await save(value);
     } catch (error) {
-      debugPrint('Could not save setting: $error');
+      debugPrint('Could not save setting');
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not save this setting.')),
@@ -156,7 +226,7 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  const _SettingsCard(
+                  _SettingsCard(
                     title: 'Storage',
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(18, 10, 18, 18),
@@ -166,8 +236,9 @@ class SettingsScreen extends StatelessWidget {
                           SizedBox(width: 16),
                           Expanded(
                             child: Text(
-                              'Shots and saved poses stay in Click. '
-                              'Deleting the app removes in-app copies.',
+                              settings.accountId == null
+                                  ? 'Guest poses stay on this device. Signing in clears Your clicks. Save shots to Photos to keep them.'
+                                  : 'Saved poses and collections sync to your account. Logging out clears Your clicks. Save shots to Photos to keep them.',
                               style: TextStyle(color: _muted, height: 1.4),
                             ),
                           ),
@@ -282,7 +353,7 @@ class _AvatarSheetState extends State<_AvatarSheet> {
   @override
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.sizeOf(context).height;
-    final options = _avatars.entries.toList(growable: false);
+    final options = portraitOptions.entries.toList(growable: false);
     final usingInitials = _selected == 'initials';
 
     const columns = 4;
@@ -388,7 +459,7 @@ class _AvatarSheetState extends State<_AvatarSheet> {
                         return Semantics(
                           button: true,
                           selected: _selected == entry.key,
-                          label: entry.value.$3,
+                          label: entry.value,
                           child: Center(
                             child: InkWell(
                               customBorder: const CircleBorder(),
@@ -507,7 +578,7 @@ class ClickProfileAvatar extends StatelessWidget {
         .trim()
         .split(RegExp(r'\s+'))
         .where((word) => word.isNotEmpty)
-        .take(2);
+        .take(1);
 
     return words.isEmpty
         ? '?'
@@ -533,7 +604,9 @@ class ClickProfileAvatar extends StatelessWidget {
                 ),
               ),
               child: Center(
-                child: avatar == 'initials'
+                child: portraitOptions.containsKey(avatar)
+                    ? _Portrait(avatar, size - (selected ? 6 : 2))
+                    : avatar == 'initials'
                     ? Text(
                         _initials,
                         style: TextStyle(

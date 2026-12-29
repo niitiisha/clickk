@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/pinch_bus.dart';
+import '../widgets/camera_page_pill.dart';
 import 'camera_screen.dart';
 import 'profile_screen.dart';
 
@@ -12,7 +13,6 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const _profilePage = 0;
   static const _cameraPage = 1;
 
   final _pageController = PageController(initialPage: _cameraPage);
@@ -23,20 +23,30 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _pinching = false;
   bool _trackpadPinch = false;
 
+  // During a rebuild the outgoing PageView can still be attached.
+  bool get _pageReady =>
+      _pageController.positions.length == 1 &&
+      _pageController.position.hasPixels;
+
   bool get _onCameraPage =>
-      _pageController.hasClients &&
-      (_pageController.page ?? _cameraPage.toDouble()) > 0.5;
+      _pageReady && (_pageController.page ?? _cameraPage.toDouble()) > 0.5;
 
   void _goTo(int page) {
-    if (!_pageController.hasClients) return;
+    if (!_pageReady) return;
+    if (_pinching) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pageController.jumpToPage(page);
+      return;
+    }
     _pageController.animateToPage(
       page,
       duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOutCubic,
+      curve: Curves.easeInOutCubic,
     );
   }
 
   void _beginPinch() {
+    if (!_pageReady) return;
     setState(() => _pinching = true);
     // Keep the camera in place if a one-finger swipe had started.
     _pageController.jumpToPage(_cameraPage);
@@ -99,39 +109,57 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: _onPointerDown,
-      onPointerMove: _onPointerMove,
-      onPointerUp: _onPointerEnd,
-      onPointerCancel: _onPointerEnd,
+    return Material(
+      color: Colors.black,
+      child: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            Expanded(
+              child: Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: _onPointerDown,
+                onPointerMove: _onPointerMove,
+                onPointerUp: _onPointerEnd,
+                onPointerCancel: _onPointerEnd,
 
-      // CHANGED: handle trackpad zoom if Flutter delivers it as pan/zoom.
-      onPointerPanZoomUpdate: (event) {
-        if (!_trackpadPinch) {
-          if (_pinching || !_onCameraPage) return;
-          // A regular trackpad pan has no scale change.
-          if ((event.scale - 1.0).abs() < 0.01) return;
-          _trackpadPinch = true;
-          _beginPinch();
-          debugPrint('CLICK trackpad pinch detected');
-        }
-        _pinch.update(event.scale);
-      },
-      onPointerPanZoomEnd: (_) {
-        if (_trackpadPinch) _finishPinch();
-      },
+                // CHANGED: handle trackpad zoom if Flutter delivers it as pan/zoom.
+                onPointerPanZoomUpdate: (event) {
+                  if (!_trackpadPinch) {
+                    if (_pinching || !_onCameraPage) return;
+                    // A regular trackpad pan has no scale change.
+                    if ((event.scale - 1.0).abs() < 0.01) return;
+                    _trackpadPinch = true;
+                    _beginPinch();
+                    debugPrint('CLICK trackpad pinch detected');
+                  }
+                  _pinch.update(event.scale);
+                },
+                onPointerPanZoomEnd: (_) {
+                  if (_trackpadPinch) _finishPinch();
+                },
 
-      child: PageView(
-        controller: _pageController,
-        physics: _pinching ? const NeverScrollableScrollPhysics() : null,
-        children: [
-          ProfileScreen(onBack: () => _goTo(_cameraPage)),
-          CameraScreen(
-            onOpenProfile: () => _goTo(_profilePage),
-            pinch: _pinch,
-          ),
-        ],
+                child: PageView(
+                  controller: _pageController,
+                  physics: _pinching
+                      ? const NeverScrollableScrollPhysics()
+                      : null,
+                  children: [
+                    ProfileScreen(onBack: () => _goTo(_cameraPage)),
+                    CameraScreen(pinch: _pinch),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: CameraPagePill(
+                controller: _pageController,
+                onSelect: _goTo,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

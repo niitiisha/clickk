@@ -1,3 +1,6 @@
+import '../services/photo_storage.dart';
+
+import 'dart:math' as math;
 import 'dart:async'; // StreamSubscription
 import 'dart:io'; // File, Platform
 
@@ -26,18 +29,15 @@ import '../providers/settings_provider.dart'; // NEW: SETTINGS
 import '../providers/clicks_provider.dart'; // NEW: CLICKS
 import 'clicks_screen.dart'; // NEW: CLICKS
 import '../services/focus_mapping.dart'; // NEW: FOCUS
+import '../widgets/shutter_blink.dart';
 import '../widgets/focus_indicator.dart'; // NEW: FOCUS
 
 /// The main screen: camera frame + reference overlay + controls.
 class CameraScreen extends StatefulWidget {
   const CameraScreen({
     super.key,
-    this.onOpenProfile,
     this.pinch, // CHANGED: PINCH FIX
   });
-
-  /// Called when the profile tab is tapped
-  final VoidCallback? onOpenProfile;
 
   /// CHANGED: PINCH FIX: pinch info sent from the home screen
   final PinchBus? pinch;
@@ -65,6 +65,10 @@ class _CameraScreenState extends State<CameraScreen>
 
   CameraController? _controller;
   bool _isLoading = true;
+  bool _cameraStartFailed = false;
+  static final bool _isSimulator =
+      Platform.isIOS &&
+      (Platform.environment['SIMULATOR_MODEL_IDENTIFIER']?.isNotEmpty ?? false);
 
   bool get _namedLenses =>
       !_usingFront &&
@@ -84,6 +88,7 @@ class _CameraScreenState extends State<CameraScreen>
 
   // ---------- Camera settings ----------
   FlashMode _flashMode = FlashMode.off;
+  bool _changingFlash = false;
   int _timerSeconds = 0;
   double _exposure = 0.0;
   double _minExposure = -2.0;
@@ -104,6 +109,10 @@ class _CameraScreenState extends State<CameraScreen>
   // ---------- Taking photos ----------
   File? _lastPhoto;
   bool _isCapturing = false;
+  int _shutterSerial = 0;
+  Future<void> _metering = Future.value();
+  Future<void> _biasUpdate = Future.value();
+  int _biasSerial = 0;
   int? _countdown;
 
   // ---------- How the phone is being held ----------
@@ -190,7 +199,7 @@ class _CameraScreenState extends State<CameraScreen>
       final info = await DeviceInfoPlugin().iosInfo;
       return info.utsname.machine;
     } catch (e) {
-      debugPrint('Could not read model: $e');
+      debugPrint('Could not read model');
       return 'unknown';
     }
   }
@@ -203,7 +212,7 @@ class _CameraScreenState extends State<CameraScreen>
             .listen((event) {
               final next = tiltFromAccelerometer(event.x, event.y, _tilt);
               if (next != _tilt && mounted) setState(() => _tilt = next);
-            }, onError: (Object e) => debugPrint('No accelerometer: $e'));
+            }, onError: (Object e) => debugPrint('No accelerometer'));
   }
 
   // ======================= CAMERA =======================
@@ -211,7 +220,6 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _setupCameras() async {
     _modelId = await _readModelId();
     final modelProfile = profileForModel(_modelId);
-    debugPrint('Model: $_modelId → ${modelProfile.name}');
 
     List<CameraDescription> cameras = [];
     try {
@@ -238,6 +246,7 @@ class _CameraScreenState extends State<CameraScreen>
     if (!_hasCameras) {
       if (!mounted) return;
       setState(() {
+        _cameraStartFailed = !_isSimulator;
         // Explicit preview fixture for inspecting the dial without hardware.
         _backProfile = const bool.fromEnvironment('CLICK_LENS_DEMO')
             ? CameraProfile(
@@ -276,13 +285,14 @@ class _CameraScreenState extends State<CameraScreen>
 
     setState(() {
       _controller = null;
+      _cameraStartFailed = false;
       _isLoading = true;
     });
     await oldController?.dispose();
 
     final newController = CameraController(
       camera,
-      ResolutionPreset.high,
+      ResolutionPreset.max,
       enableAudio: false,
     );
 
@@ -296,22 +306,44 @@ class _CameraScreenState extends State<CameraScreen>
         await _usePhysicalCamera();
         return;
       }
-      setState(() => _isLoading = false);
+      setState(() {
+        _cameraStartFailed = true;
+        _isLoading = false;
+      });
       return;
     }
 
     try {
       await newController.lockCaptureOrientation(DeviceOrientation.portraitUp);
+    } on CameraException catch (e) {
+      debugPrint('Could not lock orientation: ${e.code}');
+    }
 
+    try {
       _minExposure = await newController.getMinExposureOffset();
       _maxExposure = await newController.getMaxExposureOffset();
       if (_maxExposure > _minExposure) {
         _exposure = _exposure.clamp(_minExposure, _maxExposure).toDouble();
         await newController.setExposureOffset(_exposure);
       }
-      await newController.setFlashMode(_flashMode);
     } on CameraException catch (e) {
       debugPrint('Could not apply camera settings: ${e.code}');
+    }
+
+    // Flash should still be applied if exposure configuration failed.
+    var appliedFlash = _flashMode;
+    try {
+      await newController.setFlashMode(appliedFlash);
+    } on CameraException catch (e) {
+      debugPrint('Could not restore flash: ${e.code}');
+      appliedFlash = FlashMode.off;
+      if (_flashMode != FlashMode.off) {
+        try {
+          await newController.setFlashMode(FlashMode.off);
+        } on CameraException catch (_) {
+          // Cameras without a flash may reject even the off setting.
+        }
+      }
     }
 
     _controllerMinZoom = _controllerMaxZoom = 1;
@@ -371,6 +403,7 @@ class _CameraScreenState extends State<CameraScreen>
     _focusTimer?.cancel(); // NEW: FOCUS
     setState(() {
       _controller = newController;
+      _flashMode = appliedFlash;
       _isLoading = false;
       // NEW: FOCUS: a new camera starts unlocked, so clear the UI to match
       _aeAfLocked = false;
@@ -493,54 +526,53 @@ class _CameraScreenState extends State<CameraScreen>
     });
   }
 
-  /// Tap: focus and meter here, and release AE/AF Lock
-  Future<void> _onFrameTap(Offset tap, Size frame) async {
+  void _targetPoint(Offset tap, Size frame, {bool lock = false}) {
+    if (lock) HapticFeedback.mediumImpact();
+    final serial = ++_focusSerial;
+    _biasSerial++;
     setState(() {
       _focusPoint = tap;
       _focusDimmed = false;
-      _aeAfLocked = false;
-      _focusSerial++;
+      _aeAfLocked = lock;
+      _exposure = 0;
     });
     _restartFocusTimer();
-
-    final c = _readyController;
-    final point = _cameraPointFor(tap, frame);
-    if (c == null || point == null) return; // Simulator: UI only
-
-    try {
-      await c.setFocusMode(FocusMode.auto);
-      await c.setExposureMode(ExposureMode.auto);
-      if (c.value.focusPointSupported) await c.setFocusPoint(point);
-      if (c.value.exposurePointSupported) await c.setExposurePoint(point);
-    } catch (e) {
-      // e.g. the lens switched mid-tap and this camera was closed
-      debugPrint('Could not focus: $e');
-    }
-  }
-
-  /// Touch and hold: focus and meter here, then lock both
-  Future<void> _onFrameLongPress(Offset tap, Size frame) async {
-    HapticFeedback.mediumImpact();
-    setState(() {
-      _focusPoint = tap;
-      _focusDimmed = false;
-      _aeAfLocked = true;
-      _focusSerial++;
-    });
-    _restartFocusTimer();
-
     final c = _readyController;
     final point = _cameraPointFor(tap, frame);
     if (c == null || point == null) return;
 
-    try {
-      if (c.value.focusPointSupported) await c.setFocusPoint(point);
-      if (c.value.exposurePointSupported) await c.setExposurePoint(point);
-      await c.setFocusMode(FocusMode.locked);
-      await c.setExposureMode(ExposureMode.locked);
-    } catch (e) {
-      debugPrint('Could not lock AE/AF: $e');
+    bool current() => mounted && c == _controller && serial == _focusSerial;
+    Future<void> apply(Future<void> Function() action) async {
+      if (!current()) return;
+      try {
+        await action();
+      } on CameraException catch (e) {
+        debugPrint('Camera metering: ${e.code}');
+      }
     }
+
+    // Release any previous lock before metering the new point. Keep the
+    // exposure and focus operations independent on fixed-focus lenses.
+    _metering = _biasUpdate.then((_) async {
+      await apply(() => c.setExposureMode(ExposureMode.auto));
+      if (_maxExposure > _minExposure) {
+        await apply(() async {
+          await c.setExposureOffset(0);
+        });
+      }
+      if (current() && c.value.exposurePointSupported) {
+        await apply(() => c.setExposurePoint(point));
+      }
+      await apply(() => c.setFocusMode(FocusMode.auto));
+      if (current() && c.value.focusPointSupported) {
+        await apply(() => c.setFocusPoint(point));
+      }
+      if (lock) {
+        await apply(() => c.setFocusMode(FocusMode.locked));
+        await apply(() => c.setExposureMode(ExposureMode.locked));
+      }
+    });
+    _biasUpdate = _metering;
   }
 
   void _onExposureDragStart(DragStartDetails details) {
@@ -584,22 +616,27 @@ class _CameraScreenState extends State<CameraScreen>
   // ======================= SETTINGS =======================
 
   Future<void> _cycleFlash() async {
+    final c = _readyController;
+    if (c == null || _changingFlash || _isCapturing) return;
     final next = switch (_flashMode) {
-      FlashMode.off => FlashMode.auto,
-      FlashMode.auto => FlashMode.always,
+      FlashMode.off => FlashMode.always,
+      FlashMode.always => FlashMode.auto,
       _ => FlashMode.off,
     };
-    setState(() {
-      _flashMode = next;
-      _showExposureSlider = false;
-    });
-
-    final c = _readyController;
-    if (c == null) return;
+    _changingFlash = true;
     try {
       await c.setFlashMode(next);
+      if (!mounted || c != _controller) return;
+      setState(() {
+        _flashMode = next;
+        _showExposureSlider = false;
+      });
     } on CameraException catch (e) {
-      debugPrint('Flash not supported: ${e.code}');
+      if (!mounted || c != _controller) return;
+      debugPrint('Flash rejected: ${e.code}');
+      _showMessage('Flash ${flashLabel(next)} is unavailable on this camera.');
+    } finally {
+      _changingFlash = false;
     }
   }
 
@@ -628,16 +665,24 @@ class _CameraScreenState extends State<CameraScreen>
     setState(() => _showExposureSlider = !_showExposureSlider);
   }
 
-  Future<void> _setExposure(double value) async {
+  void _setExposure(double value) {
     setState(() => _exposure = value);
-
     final c = _readyController;
     if (c == null) return;
-    try {
-      await c.setExposureOffset(value);
-    } on CameraException catch (e) {
-      debugPrint('Could not set exposure: ${e.code}');
-    }
+    final revision = ++_biasSerial;
+    bool current() => mounted && c == _controller && revision == _biasSerial;
+    // Skip superseded drag samples. Bias changes leave the metering point alone.
+    _biasUpdate = _biasUpdate.then((_) async {
+      if (!current()) return;
+      try {
+        final applied = await c.setExposureOffset(value);
+        if (current() && !_exposureDragging && applied != value) {
+          setState(() => _exposure = applied);
+        }
+      } on CameraException catch (e) {
+        debugPrint('Could not set exposure: ${e.code}');
+      }
+    });
   }
 
   void _resetExposure() => _setExposure(0.0);
@@ -668,9 +713,20 @@ class _CameraScreenState extends State<CameraScreen>
   // ======================= TAKING PHOTOS =======================
 
   Future<void> _takePhoto() async {
-    if (_isCapturing) return;
+    if (_isCapturing || _changingFlash) return;
     if (_readyController == null) {
-      _showMessage('No camera available on the Simulator');
+      if (_isSimulator) {
+        _showMessage('No camera available on the Simulator');
+      } else if (_cameraStartFailed && !_isLoading) {
+        _showMessage('Check camera access in Settings, then try again.');
+        final camera = _activeCamera;
+        if (camera != null) {
+          await _startCamera(camera);
+        } else {
+          setState(() => _isLoading = true);
+          await _setupCameras();
+        }
+      }
       return;
     }
     _isCapturing = true;
@@ -690,13 +746,17 @@ class _CameraScreenState extends State<CameraScreen>
       final ratio = context.read<OverlayProvider>().frameRatio.aspectRatio;
       final rotation = _tilt.photoRotation;
 
-      final XFile shot = await c.takePicture();
+      await _biasUpdate;
+      if (!mounted || c != _readyController) return;
+      final capture = c.takePicture();
+      setState(() => _shutterSerial++);
+      final XFile shot = await capture;
 
       File photo;
       try {
         photo = await cropPhotoFile(shot.path, ratio, rotateDegrees: rotation);
       } catch (e) {
-        debugPrint('Could not crop/rotate photo: $e');
+        debugPrint('Could not crop/rotate photo');
         photo = File(shot.path);
       }
 
@@ -710,11 +770,15 @@ class _CameraScreenState extends State<CameraScreen>
 
       // Always kept in Your clicks (the circle updates on its own)
       final kept = await clicks.add(photo);
+      await settings.load();
 
       if (!settings.keepPoseAfterPhoto) overlay.clearReferenceImage();
 
       // Also copied to the Photos app if that setting is on
-      if (settings.savePhotosToLibrary) await Gal.putImage(kept.path);
+      if (settings.savePhotosToLibrary) {
+        await Gal.putImage(kept.path);
+        await PhotoStorage.markSaved(kept);
+      }
     } on CameraException catch (e) {
       debugPrint('Could not take photo: ${e.code}');
       if (mounted) _showMessage('Could not take the photo');
@@ -743,192 +807,220 @@ class _CameraScreenState extends State<CameraScreen>
     const controlsHeight = 76.0;
     const sliderHeight = 44.0;
 
-    final safe = MediaQuery.paddingOf(context);
-    final screenWidth = MediaQuery.sizeOf(context).width;
-
-    final frameHeight = screenWidth / overlay.frameRatio.aspectRatio;
-
-    final topOfFourByThree = safe.top + topBarHeight;
-    final frameTop = switch (overlay.frameRatio) {
-      FrameRatio.fourByThree => topOfFourByThree,
-      FrameRatio.square =>
-        topOfFourByThree + (screenWidth * 4 / 3 - frameHeight) / 2,
-      FrameRatio.sixteenByNine => safe.top,
-    };
-
-    final bottomOfFourByThree = topOfFourByThree + screenWidth * 4 / 3;
-    final bottomOfSixteenByNine = safe.top + screenWidth * 16 / 9;
-
-    final gapMiddle = (bottomOfFourByThree + bottomOfSixteenByNine) / 2;
-    final controlsTop = gapMiddle - controlsHeight / 2;
-
-    final sliderTop = bottomOfFourByThree - sliderHeight - 12;
-
-    final frameBottom = frameTop + frameHeight;
-    final dialBase = frameBottom < bottomOfFourByThree
-        ? frameBottom
-        : bottomOfFourByThree;
-
-    final lensButtonsLift = (overlay.hasReference && sliderTop < dialBase)
-        ? dialBase - sliderTop + 8
-        : 12.0;
-
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
-        children: [
-          // Layer 1: the frame
-          // CHANGED: PINCH FIX: no Listener here any more (pinch is in HomeScreen)
-          Positioned(
-            top: frameTop,
-            left: 0,
-            width: screenWidth,
-            height: frameHeight,
-            child: _buildFrame(overlay),
-          ),
-
-          if (_countdown != null)
-            Positioned(
-              top: frameTop,
-              left: 0,
-              width: screenWidth,
-              height: frameHeight,
-              child: IgnorePointer(
-                child: Center(
-                  child: _Rotating(
-                    turns: _tilt.iconTurns,
-                    child: Text(
-                      '$_countdown',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 96,
-                        fontWeight: FontWeight.w200,
-                      ),
-                    ),
-                  ),
-                ),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final w = box.maxWidth;
+            final h = box.maxHeight;
+            // Reserve the full shutter and its press animation on short phones.
+            final lastRow = h - controlsHeight - 10;
+            final fourHeight = math.min(w * 4 / 3, lastRow - topBarHeight - 8);
+            final fourBottom = topBarHeight + fourHeight;
+            final tallHeight = math.min(h, w * 16 / 9);
+            final controlsTop = math.min(
+              lastRow,
+              math.max(
+                fourBottom + 8,
+                (fourBottom + tallHeight - controlsHeight) / 2,
               ),
-            ),
+            );
+            final frameHeight = switch (overlay.frameRatio) {
+              FrameRatio.fourByThree => fourHeight,
+              FrameRatio.square => math.min(w, fourHeight),
+              FrameRatio.sixteenByNine => tallHeight,
+            };
+            final frameTop = switch (overlay.frameRatio) {
+              FrameRatio.fourByThree => topBarHeight,
+              FrameRatio.square =>
+                topBarHeight + (fourHeight - frameHeight) / 2,
+              FrameRatio.sixteenByNine => 0.0,
+            };
+            final screenWidth = frameHeight * overlay.frameRatio.aspectRatio;
+            final frameLeft = (w - screenWidth) / 2;
+            final frameBottom = frameTop + frameHeight;
+            final sliderTop =
+                math.min(fourBottom, controlsTop) - sliderHeight - 12;
+            // Keep the expanded dial as well as its buttons clear of the slider.
+            final dialBase = math.min(
+              frameBottom,
+              overlay.hasReference
+                  ? sliderTop - 8
+                  : math.min(fourBottom, controlsTop),
+            );
+            const lensButtonsLift = 12.0;
+            return MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.12,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Layer 1: the frame
+                  // CHANGED: PINCH FIX: no Listener here any more (pinch is in HomeScreen)
+                  Positioned(
+                    top: frameTop,
+                    left: frameLeft,
+                    width: screenWidth,
+                    height: frameHeight,
+                    child: _buildFrame(overlay),
+                  ),
 
-          // Layer 2: zoom stops + dial
-          Positioned(
-            top: frameTop,
-            left: 0,
-            width: screenWidth,
-            height: frameHeight,
-            child: _namedLenses
-                ? Stack(
-                    children: [
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: frameBottom - dialBase + lensButtonsLift,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            for (final lens in Lens.values)
-                              if (_backCameras.containsKey(lens))
-                                TextButton(
-                                  style: TextButton.styleFrom(
-                                    backgroundColor: Colors.black54,
-                                    foregroundColor: _lens == lens
-                                        ? kCameraYellow
-                                        : Colors.white,
-                                  ),
-                                  onPressed: _isLoading || _isCapturing
-                                      ? null
-                                      : () {
-                                          _lens = lens;
-                                          _zoom = 1;
-                                          _startCamera(_backCameras[lens]!);
-                                        },
-                                  child: Text(switch (lens) {
-                                    Lens.ultraWide => 'Ultra',
-                                    Lens.wide => 'Main',
-                                    Lens.telephoto => 'Tele',
-                                  }),
-                                ),
-                          ],
+                  if (_countdown != null)
+                    Positioned(
+                      top: frameTop,
+                      left: frameLeft,
+                      width: screenWidth,
+                      height: frameHeight,
+                      child: IgnorePointer(
+                        child: Center(
+                          child: _Rotating(
+                            turns: _tilt.iconTurns,
+                            child: Text(
+                              '$_countdown',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 96,
+                                fontWeight: FontWeight.w200,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                    ],
-                  )
-                : ZoomControls(
-                    zoom: _zoom,
-                    profile: _profile,
-                    onZoomChanged: _setZoom,
-                    dialBase: dialBase - frameTop,
-                    lensButtonsLift: lensButtonsLift,
+                    ),
+
+                  // Layer 2: zoom stops + dial
+                  Positioned(
+                    top: frameTop,
+                    left: frameLeft,
+                    width: screenWidth,
+                    height: frameHeight,
+                    child: _namedLenses
+                        ? Stack(
+                            children: [
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                bottom:
+                                    frameBottom - dialBase + lensButtonsLift,
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    for (final lens in Lens.values)
+                                      if (_backCameras.containsKey(lens))
+                                        TextButton(
+                                          style: TextButton.styleFrom(
+                                            backgroundColor: Colors.black54,
+                                            foregroundColor: _lens == lens
+                                                ? kCameraYellow
+                                                : Colors.white,
+                                          ),
+                                          onPressed: _isLoading || _isCapturing
+                                              ? null
+                                              : () {
+                                                  _lens = lens;
+                                                  _zoom = 1;
+                                                  _startCamera(
+                                                    _backCameras[lens]!,
+                                                  );
+                                                },
+                                          child: Text(switch (lens) {
+                                            Lens.ultraWide => 'Ultra',
+                                            Lens.wide => 'Main',
+                                            Lens.telephoto => 'Tele',
+                                          }),
+                                        ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          )
+                        : ZoomControls(
+                            zoom: _zoom,
+                            profile: _profile,
+                            onZoomChanged: _setZoom,
+                            dialBase: dialBase - frameTop,
+                            lensButtonsLift: lensButtonsLift,
+                          ),
                   ),
-          ),
 
-          // Layer 3: top bar
-          Positioned(
-            top: safe.top,
-            left: 0,
-            right: 0,
-            height: topBarHeight,
-            child: _buildTopBar(overlay),
-          ),
+                  // Layer 3: top bar
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: topBarHeight,
+                    child: _buildTopBar(overlay),
+                  ),
 
-          // Layer 4: bottom buttons
-          Positioned(
-            top: controlsTop,
-            left: 0,
-            right: 0,
-            height: controlsHeight,
-            child: _buildBottomControls(),
-          ),
+                  // Layer 4: bottom buttons
+                  Positioned(
+                    top: controlsTop,
+                    left: 0,
+                    right: 0,
+                    height: controlsHeight,
+                    child: _buildBottomControls(),
+                  ),
 
-          // Layer 5: opacity bar
-          if (overlay.hasReference)
-            Positioned(
-              top: sliderTop,
-              left: 16,
-              right: 16,
-              height: sliderHeight,
-              child: _buildOpacitySlider(overlay),
-            ),
-          // NEW: GRID: draw above the preview and pose, inside the frame.
+                  // Layer 5: opacity bar
+                  if (overlay.hasReference)
+                    Positioned(
+                      top: sliderTop,
+                      left: 16,
+                      right: 16,
+                      height: sliderHeight,
+                      child: _buildOpacitySlider(overlay),
+                    ),
+                  // NEW: GRID: draw above the preview and pose, inside the frame.
 
-          // Layers 6 and 7: settings panel
-          if (_menuOpen) ...[
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _closeMenu,
+                  // Layers 6 and 7: settings panel
+                  if (_menuOpen) ...[
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _closeMenu,
+                      ),
+                    ),
+                    Positioned(
+                      top: topBarHeight + 8,
+                      bottom: h - controlsTop + 8,
+                      left: 16,
+                      right: 16,
+                      // Keep the empty space below the panel tappable for dismissal.
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: SingleChildScrollView(
+                          child: CameraSettingsPanel(
+                            flashMode: _flashMode,
+                            timerSeconds: _timerSeconds,
+                            exposure: _exposure,
+                            minExposure: _minExposure,
+                            maxExposure: _maxExposure,
+                            aspectLabel: overlay.frameRatio.label,
+                            showExposureSlider: _showExposureSlider,
+                            onFlashTap: _cycleFlash,
+                            onTimerTap: _cycleTimer,
+                            onExposureTap: _toggleExposureSlider,
+                            onExposureChanged: _setExposure,
+                            onExposureClose: _closeMenu,
+                            onExposureReset: _resetExposure,
+                            onAspectTap: _cycleAspect,
+                            onSettingsTap: _openSettings,
+                            // NEW: GRID: toggling it also closes the exposure slider.
+                            showGrid: _showGrid,
+                            onGridTap: () => setState(() {
+                              _showGrid = !_showGrid;
+                              _showExposureSlider = false;
+                            }),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-            ),
-            Positioned(
-              top: safe.top + topBarHeight + 8,
-              left: 16,
-              right: 16,
-              child: CameraSettingsPanel(
-                flashMode: _flashMode,
-                timerSeconds: _timerSeconds,
-                exposure: _exposure,
-                minExposure: _minExposure,
-                maxExposure: _maxExposure,
-                aspectLabel: overlay.frameRatio.label,
-                showExposureSlider: _showExposureSlider,
-                onFlashTap: _cycleFlash,
-                onTimerTap: _cycleTimer,
-                onExposureTap: _toggleExposureSlider,
-                onExposureChanged: _setExposure,
-                onExposureClose: _closeMenu,
-                onExposureReset: _resetExposure,
-                onAspectTap: _cycleAspect,
-                onSettingsTap: _openSettings,
-                // NEW: GRID: toggling it also closes the exposure slider.
-                showGrid: _showGrid,
-                onGridTap: () => setState(() {
-                  _showGrid = !_showGrid;
-                  _showExposureSlider = false;
-                }),
-              ),
-            ),
-          ],
-        ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -942,8 +1034,9 @@ class _CameraScreenState extends State<CameraScreen>
 
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapUp: (d) => _onFrameTap(d.localPosition, frame),
-          onLongPressStart: (d) => _onFrameLongPress(d.localPosition, frame),
+          onTapUp: (d) => _targetPoint(d.localPosition, frame),
+          onLongPressStart: (d) =>
+              _targetPoint(d.localPosition, frame, lock: true),
           // Vertical drag only exists while a box is showing,
           // so it never competes with swipes the rest of the time
           onVerticalDragStart: canDragExposure ? _onExposureDragStart : null,
@@ -985,6 +1078,8 @@ class _CameraScreenState extends State<CameraScreen>
                     dragging: _exposureDragging,
                   ),
                 ),
+                if (_shutterSerial > 0)
+                  ShutterBlink(key: ValueKey(_shutterSerial)),
               ],
             ),
           ),
@@ -995,14 +1090,14 @@ class _CameraScreenState extends State<CameraScreen>
 
   Widget _buildCameraLayer() {
     if (_isLoading) {
-      return const ColoredBox(
-        color: Colors.black,
-        child: Center(child: CircularProgressIndicator()),
-      );
+      return const ColoredBox(color: Colors.black);
     }
 
     final controller = _controller;
-    if (controller == null || !controller.value.isInitialized) {
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        controller.value.previewSize == null) {
+      if (!_isSimulator) return const ColoredBox(color: Colors.black);
       return _CameraPlaceholder(
         zoomText: _demoMode
             ? '${_backProfile.name} ($_modelId)\n'
@@ -1022,21 +1117,15 @@ class _CameraScreenState extends State<CameraScreen>
     );
   }
 
-  /// Profile tab (left edge) · eye · Change pose · flash + menu
-  /// Profile tab · eye · Change pose · flash + menu
-  /// CHANGED: LIQUID: every button is wrapped in LiquidPress
   Widget _buildTopBar(OverlayProvider overlay) {
     const pillColor = Color.fromARGB(255, 32, 31, 31);
     final turns = _tilt.iconTurns;
 
+    final compact = MediaQuery.sizeOf(context).width < 390;
     return Padding(
-      padding: const EdgeInsets.only(right: 16, top: 8, bottom: 8),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 16, vertical: 8),
       child: Row(
         children: [
-          LiquidPress(
-            child: _ProfileTab(onTap: widget.onOpenProfile, turns: turns),
-          ),
-          const SizedBox(width: 10),
           LiquidPress(
             enabled: overlay.hasReference, // No wobble while disabled
             child: Container(
@@ -1065,24 +1154,30 @@ class _CameraScreenState extends State<CameraScreen>
               alignment: Alignment.center,
               child: LiquidPress(
                 stretch: 0.1, // Wide button: smaller stretch looks better
-                child: TextButton.icon(
+                child: TextButton(
                   onPressed: _pickReference,
-                  icon: const Icon(
-                    Icons.add_photo_alternate_outlined,
-                    size: 28,
-                  ),
-                  label: Text(
-                    overlay.hasReference ? 'Change pose' : 'Add pose',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
                   style: TextButton.styleFrom(
                     foregroundColor: Colors.white,
                     backgroundColor: pillColor,
                     shape: const StadiumBorder(),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
+                    padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 12),
+                    minimumSize: const Size(44, 48),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.add_photo_alternate_outlined,
+                          size: compact ? 22 : 28,
+                        ),
+                        SizedBox(width: compact ? 4 : 8),
+                        Text(
+                          overlay.hasReference ? 'Change pose' : 'Add pose',
+                          maxLines: 1,
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -1108,7 +1203,7 @@ class _CameraScreenState extends State<CameraScreen>
                     color: _flashMode == FlashMode.off
                         ? Colors.white
                         : kCameraYellow,
-                    tooltip: 'Flash',
+                    tooltip: 'Flash ${flashLabel(_flashMode)}',
                   ),
                   IconButton(
                     onPressed: _toggleMenu,
@@ -1201,43 +1296,6 @@ class _CameraScreenState extends State<CameraScreen>
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// ⊃-shaped tab: flat on the left edge, rounded on the right
-class _ProfileTab extends StatelessWidget {
-  const _ProfileTab({required this.onTap, required this.turns});
-
-  final VoidCallback? onTap;
-  final double turns;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: 'Open profile',
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          width: 54,
-          height: 48,
-          padding: const EdgeInsets.only(left: 4),
-          alignment: Alignment.center,
-          decoration: const BoxDecoration(
-            color: Color.fromARGB(255, 32, 31, 31),
-            borderRadius: BorderRadius.horizontal(right: Radius.circular(24)),
-          ),
-          child: _Rotating(
-            turns: turns,
-            child: const Icon(
-              CupertinoIcons.person_fill,
-              color: Colors.white,
-              size: 26,
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -1366,10 +1424,7 @@ class _CameraPlaceholder extends StatelessWidget {
               style: TextStyle(color: Colors.white70),
             ),
             const SizedBox(height: 4),
-            const Text(
-              'This is expected on the Simulator',
-              style: TextStyle(color: Colors.white38, fontSize: 12),
-            ),
+
             if (zoomText != null) ...[
               const SizedBox(height: 8),
               Text(

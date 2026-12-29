@@ -1,4 +1,9 @@
 import 'dart:io';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:html/parser.dart' as html;
 
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -15,6 +20,10 @@ class PoseLinkException implements Exception {
 /// NEW: SAVED POSES: reads and writes pose photos in Click's own folder.
 /// The folder is private to Click and stays until the app is deleted.
 class PoseStorage {
+  final String? accountId;
+  final Directory? documents;
+  const PoseStorage({this.accountId, this.documents});
+
   static const _imageExtensions = {
     '.jpg',
     '.jpeg',
@@ -27,16 +36,13 @@ class PoseStorage {
   static int _counter =
       0; // Keeps file names unique within the same millisecond
 
-  /// Pretend to be the iPhone browser, so sites send the normal page
-  static const _headers = {
-    'User-Agent':
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) '
-        'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
-  };
-
-  static Future<Directory> _folder() async {
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory('${docs.path}/saved_poses');
+  Future<Directory> _folder() async {
+    final docs = documents ?? await getApplicationDocumentsDirectory();
+    final owner = accountId;
+    final root = owner == null
+        ? docs.path
+        : '${docs.path}/accounts/${Uri.encodeComponent(owner)}';
+    final dir = Directory('$root/saved_poses');
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
   }
@@ -46,7 +52,7 @@ class PoseStorage {
     return dot < 0 ? '' : path.substring(dot).toLowerCase();
   }
 
-  static Future<File> _newFile(String extension) async {
+  Future<File> _newFile(String extension) async {
     final dir = await _folder();
     _counter++;
     final name =
@@ -54,8 +60,25 @@ class PoseStorage {
     return File('${dir.path}/$name');
   }
 
+  Future<String> stage(String id, List<int> bytes) async {
+    if (id.contains('/') ||
+        id.contains('\\') ||
+        !_imageExtensions.contains(_extension(id)))
+      throw const FormatException();
+    final file = File('${(await _folder()).path}/$id.partial');
+    await file.writeAsBytes(bytes, flush: true);
+    return file.path;
+  }
+
+  void finish(String id, String path) {
+    final file = File(path);
+    if (file.uri.pathSegments.last != '$id.partial')
+      throw const FormatException();
+    file.renameSync(path.substring(0, path.length - 8));
+  }
+
   /// All saved poses, newest first
-  static Future<List<File>> list() async {
+  Future<List<File>> list() async {
     final dir = await _folder();
     final files = dir
         .listSync()
@@ -67,7 +90,7 @@ class PoseStorage {
   }
 
   /// Copies a photo (e.g. from the Photos picker) into the folder
-  static Future<File> importFile(String path) async {
+  Future<File> importFile(String path) async {
     var extension = _extension(path);
     if (!_imageExtensions.contains(extension)) extension = '.jpg';
     final target = await _newFile(extension);
@@ -75,7 +98,7 @@ class PoseStorage {
   }
 
   /// Whether [candidate] has the same file contents as any saved pose.
-  static Future<bool> containsSameImage(
+  Future<bool> containsSameImage(
     File candidate, {
     Iterable<File> additional = const [],
   }) async {
@@ -126,94 +149,141 @@ class PoseStorage {
     }
   }
 
-  static Future<void> delete(File pose) async {
+  Future<void> delete(File pose) async {
+    if (pose.parent.path != (await _folder()).path)
+      throw ArgumentError('Outside current library');
     if (await pose.exists()) await pose.delete();
   }
 
-  /// Saves a photo from a link.
-  /// Direct image link → saved as is.
-  /// Web page (e.g. a Pinterest Pin) → uses the page's preview image (og:image).
-  static Future<File> saveFromLink(String input) async {
-    final uri = Uri.tryParse(input.trim());
-    if (uri == null || !(uri.isScheme('https') || uri.isScheme('http'))) {
-      throw const PoseLinkException("That doesn't look like a web link");
-    }
+  static String extractLink(String text) {
+    final trimmed = text.trim();
+    final match = RegExp(
+      r'https?://[^\s<>"“”]+',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    return match?.group(0)?.replaceFirst(RegExp(r'[.,!;]+$'), '') ?? trimmed;
+  }
 
-    final client = http.Client();
+  Future<File> saveFromLink(String input, {http.Client? client}) async {
+    if (accountId == null)
+      throw const PoseLinkException('Sign in to import a linked pose.');
+    final url = Uri.tryParse(extractLink(input));
+    if (url == null ||
+        url.host.isEmpty ||
+        !['https', 'http'].contains(url.scheme))
+      throw const PoseLinkException('Enter a full photo link.');
+    final session = client ?? http.Client();
     try {
-      var response = await _get(client, uri);
-      var type = _contentType(response);
-
-      if (!type.startsWith('image/')) {
-        final imageUrl = _findImageInPage(response.body, uri);
-        if (imageUrl == null) {
-          throw const PoseLinkException("Couldn't find a photo on that page");
-        }
-        response = await _get(client, imageUrl);
-        type = _contentType(response);
-        if (!type.startsWith('image/')) {
-          throw const PoseLinkException("That link didn't lead to a photo");
-        }
-      }
-
-      if (response.bodyBytes.length > _maxDownloadBytes) {
-        throw const PoseLinkException('That photo is too large');
-      }
-
-      final extension = switch (type) {
-        'image/png' => '.png',
-        'image/webp' => '.webp',
-        'image/gif' => '.gif',
-        _ => '.jpg',
-      };
-      final file = await _newFile(extension);
-      return file.writeAsBytes(response.bodyBytes);
+      final result = await _download(
+        session,
+        url,
+      ).timeout(const Duration(seconds: 30));
+      final file = await _newFile(result.extension);
+      return await file.writeAsBytes(result.bytes);
+    } on TimeoutException {
+      throw const PoseLinkException(
+        'The site took too long. Try again or use a direct photo link.',
+      );
+    } on http.ClientException {
+      throw const PoseLinkException(
+        'Could not reach the site. Check your connection or try another link.',
+      );
     } finally {
-      client.close();
+      if (client == null) session.close();
     }
   }
 
-  static Future<http.Response> _get(http.Client client, Uri uri) async {
-    final response = await client
-        .get(uri, headers: _headers)
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw const PoseLinkException("Couldn't open that link");
-    }
-    return response;
-  }
-
-  /// "image/jpeg; charset=…" → "image/jpeg"
-  static String _contentType(http.Response response) =>
-      (response.headers['content-type'] ?? '')
-          .split(';')
-          .first
-          .trim()
-          .toLowerCase();
-
-  /// Finds <meta property="og:image" content="…"> (or twitter:image) in a page
-  static Uri? _findImageInPage(String html, Uri page) {
-    final metaTag = RegExp(r'<meta\b[^>]*>', caseSensitive: false);
-    const keys = ['og:image:secure_url', 'og:image', 'twitter:image'];
-
-    for (final key in keys) {
-      for (final match in metaTag.allMatches(html)) {
-        final tag = match.group(0)!;
-        final name = _attribute(tag, 'property') ?? _attribute(tag, 'name');
-        if (name?.toLowerCase() != key) continue;
-
-        final content = _attribute(tag, 'content');
-        if (content == null || content.isEmpty) continue;
-
-        final url = page.resolve(content.replaceAll('&amp;', '&'));
-        if (url.isScheme('https') || url.isScheme('http')) return url;
+  Future<({Uint8List bytes, String extension})> _download(
+    http.Client client,
+    Uri url,
+  ) async {
+    var uri = url;
+    var pageSeen = false;
+    for (var hop = 0; hop < 10; hop++) {
+      if (!['https', 'http'].contains(uri.scheme) ||
+          uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty)
+        break;
+      final request = http.Request('GET', uri)..followRedirects = false;
+      request.headers['Accept'] =
+          'image/jpeg,image/png,image/webp,image/gif,text/html,*/*;q=0.5';
+      final reply = await client.send(request);
+      final location = reply.headers['location'];
+      if (reply.statusCode >= 300 &&
+          reply.statusCode < 400 &&
+          location != null) {
+        await reply.stream.listen(null).cancel();
+        uri = uri.resolve(location);
+        continue;
       }
+      if (reply.statusCode < 200 || reply.statusCode >= 300) {
+        await reply.stream.listen(null).cancel();
+        if ([401, 403, 429].contains(reply.statusCode))
+          throw const PoseLinkException(
+            'This site restricted access. Try a public image link or Add local photos.',
+          );
+        throw PoseLinkException(
+          'The site returned ${reply.statusCode}. Check that the link is public.',
+        );
+      }
+      final body = BytesBuilder(copy: false);
+      await for (final chunk in reply.stream) {
+        if (body.length + chunk.length > _maxDownloadBytes)
+          throw const PoseLinkException('Choose an image under 25 MB.');
+        body.add(chunk);
+      }
+      final bytes = body.takeBytes();
+      final ext = _format(bytes);
+      if (ext != null) return (bytes: bytes, extension: ext);
+      if (pageSeen || bytes.isEmpty || bytes.length > 5 * 1024 * 1024) break;
+      pageSeen = true;
+      final doc = html.parse(utf8.decode(bytes, allowMalformed: true));
+      final base = uri.resolve(
+        doc.querySelector('base[href]')?.attributes['href'] ?? '',
+      );
+      String? source;
+      for (final key in [
+        'og:image:secure_url',
+        'og:image',
+        'og:image:url',
+        'twitter:image',
+        'twitter:image:src',
+        'image',
+      ]) {
+        for (final element in doc.querySelectorAll('meta')) {
+          final attrs = element.attributes;
+          final prop = attrs['property'] ?? attrs['name'] ?? attrs['itemprop'];
+          final value = attrs['content']?.trim();
+          if (prop?.toLowerCase() == key && value != null && value.isNotEmpty) {
+            source = value;
+            break;
+          }
+        }
+        if (source != null) break;
+      }
+      source ??= doc.querySelector('link[rel="image_src"]')?.attributes['href'];
+      final images = doc.querySelectorAll('img[src]');
+      if (source == null && images.length == 1)
+        source = images.single.attributes['src'];
+      if (source == null || source.isEmpty) break;
+      uri = base.resolve(source);
     }
-    return null;
+    throw const PoseLinkException(
+      'No downloadable photo found. Try a direct image URL or Add local photos.',
+    );
   }
 
-  static String? _attribute(String tag, String name) {
-    final pattern = RegExp('$name\\s*=\\s*[^"\']*["\']', caseSensitive: false);
-    return pattern.firstMatch(tag)?.group(1);
+  static String? _format(Uint8List b) {
+    if (b.length < 12) return null;
+    if (b[0] == 255 && b[1] == 216 && b[2] == 255) return '.jpg';
+    if (b[0] == 137 && String.fromCharCodes(b, 1, 4) == 'PNG') return '.png';
+    if (String.fromCharCodes(b, 0, 3) == 'GIF') return '.gif';
+    if (String.fromCharCodes(b, 0, 4) == 'RIFF' &&
+        String.fromCharCodes(b, 8, 12) == 'WEBP')
+      return '.webp';
+    if (String.fromCharCodes(b, 4, 8) == 'ftyp' &&
+        ['heic', 'heix'].contains(String.fromCharCodes(b, 8, 12)))
+      return '.heic';
+    return null;
   }
 }

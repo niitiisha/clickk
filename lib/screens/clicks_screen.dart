@@ -1,3 +1,5 @@
+import '../widgets/zoomable_photo.dart';
+
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
@@ -8,8 +10,95 @@ import '../providers/clicks_provider.dart';
 import '../widgets/save_to_photos_button.dart';
 
 /// NEW: CLICKS: grid of photos taken with Click
-class ClicksScreen extends StatelessWidget {
+class ClicksScreen extends StatefulWidget {
   const ClicksScreen({super.key});
+
+  @override
+  State<ClicksScreen> createState() => _ClicksScreenState();
+}
+
+class _ClicksScreenState extends State<ClicksScreen> {
+  static const blue = Color(0xff00a5eb);
+  bool selecting = false, busy = false;
+  final selected = <String>{};
+
+  void cancel() => setState(() {
+    selecting = false;
+    selected.clear();
+  });
+
+  Future<void> apply(List<File> files, {required bool deleting}) async {
+    if (busy || files.isEmpty) return;
+    final provider = context.read<ClicksProvider>();
+    if (deleting) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+            files.length == 1
+                ? 'Delete this photo?'
+                : 'Delete ${files.length} photos?',
+          ),
+          content: const Text(
+            'This removes the selected photos from Your clicks. Copies in Photos are unaffected.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text(
+                'Delete',
+                style: TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    setState(() => busy = true);
+    final failed = files.map((f) => f.path).toSet();
+    try {
+      if (deleting) {
+        final remaining = await provider.deleteSelected(files);
+        failed.retainAll(remaining);
+      } else {
+        for (final file in files) {
+          if (!mounted) return;
+          try {
+            await provider.exportShot(file);
+            failed.remove(file.path);
+          } catch (_) {
+            continue;
+          }
+        }
+      }
+    } catch (_) {
+      // Leave unconfirmed items selected for retry.
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          selected
+            ..clear()
+            ..addAll(failed);
+          selecting = selected.isNotEmpty;
+        });
+        final count = files.length - failed.length;
+        final result = deleting ? 'Deleted $count' : 'Saved $count to Photos';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              failed.isEmpty ? result : '$result. ${failed.length} failed.',
+            ),
+          ),
+        );
+      }
+    }
+  }
 
   void _open(BuildContext context, int index) {
     Navigator.of(context).push(
@@ -22,44 +111,184 @@ class ClicksScreen extends StatelessWidget {
     final provider = context.watch<ClicksProvider>();
     final clicks = provider.clicks;
 
-    return Scaffold(
-      backgroundColor: Color(0xFF0F0F0F),
-      appBar: AppBar(
+    final chosen = clicks.where((f) => selected.contains(f.path)).toList();
+    final all = chosen.length == clicks.length;
+    final disabled = busy || chosen.isEmpty;
+    return PopScope(
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && !busy) cancel();
+      },
+      child: Scaffold(
         backgroundColor: Color(0xFF0F0F0F),
-        foregroundColor: Colors.white,
-        //scrolledUnderElevation: 3,// FIX: no colour change while scrolling
-        surfaceTintColor: Color.fromARGB(255, 65, 65, 70),
-        title: const Text('Your clicks'),
-      ),
-      body: provider.isLoading && clicks.isEmpty
-          ? const Center(child: CircularProgressIndicator.adaptive())
-          : clicks.isEmpty
-          ? const _EmptyState()
-          : GridView.builder(
-              padding: const EdgeInsets.fromLTRB(2, 0, 2, 24),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                mainAxisSpacing: 2,
-                crossAxisSpacing: 2,
-                childAspectRatio: 3 / 4,
-              ),
-              itemCount: clicks.length,
-              itemBuilder: (context, index) => GestureDetector(
-                onTap: () => _open(context, index),
-                child: Image.file(
-                  clicks[index],
-                  fit: BoxFit.cover,
-                  cacheWidth: 300, // Small copy = smooth scrolling
-                  errorBuilder: (context, error, stack) => const ColoredBox(
-                    color: Color.fromARGB(255, 32, 31, 31),
-                    child: Icon(
-                      Icons.broken_image_outlined,
-                      color: Colors.white38,
-                    ),
-                  ),
+        appBar: AppBar(
+          backgroundColor: Color(0xFF0F0F0F),
+          foregroundColor: Colors.white,
+          //scrolledUnderElevation: 3,// FIX: no colour change while scrolling
+          surfaceTintColor: Color.fromARGB(255, 65, 65, 70),
+          centerTitle: true,
+          leading: selecting
+              ? IconButton(
+                  tooltip: 'Cancel selection',
+                  onPressed: busy ? null : cancel,
+                  icon: const Icon(CupertinoIcons.xmark),
+                )
+              : null,
+          title: Text(
+            selecting
+                ? chosen.isEmpty
+                      ? 'Select photos'
+                      : '${chosen.length} selected'
+                : 'Your clicks',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          actions: [
+            if (clicks.isNotEmpty)
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: blue),
+                onPressed: busy
+                    ? null
+                    : () => setState(() {
+                        if (!selecting) {
+                          selecting = true;
+                          return;
+                        }
+                        selected.clear();
+                        if (!all) selected.addAll(clicks.map((f) => f.path));
+                      }),
+                child: Text(
+                  !selecting
+                      ? 'Select'
+                      : all
+                      ? 'Deselect all'
+                      : 'Select all',
                 ),
               ),
-            ),
+          ],
+        ),
+        bottomNavigationBar: !selecting
+            ? null
+            : SafeArea(
+                top: false,
+                minimum: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (busy) const LinearProgressIndicator(color: blue),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              backgroundColor: const Color(0xff1d1f21),
+                            ),
+                            onPressed: disabled
+                                ? null
+                                : () => apply(chosen, deleting: false),
+                            icon: const Icon(CupertinoIcons.tray_arrow_down),
+                            label: const Text('Save to Photos'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.redAccent,
+                              backgroundColor: const Color(0xff1d1f21),
+                            ),
+                            onPressed: disabled
+                                ? null
+                                : () => apply(chosen, deleting: true),
+                            icon: const Icon(CupertinoIcons.delete),
+                            label: const Text('Delete'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+        body: provider.isLoading && clicks.isEmpty
+            ? const Center(child: CircularProgressIndicator.adaptive())
+            : clicks.isEmpty
+            ? const _EmptyState()
+            : GridView.builder(
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 24),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  mainAxisSpacing: 2,
+                  crossAxisSpacing: 2,
+                  childAspectRatio: 3 / 4,
+                ),
+                itemCount: clicks.length,
+                itemBuilder: (context, index) {
+                  final path = clicks[index].path;
+                  final checked = selected.contains(path);
+                  return Semantics(
+                    selected: selecting ? checked : null,
+                    label: 'Photo ${index + 1}',
+                    child: GestureDetector(
+                      onTap: busy
+                          ? null
+                          : () {
+                              if (!selecting) {
+                                _open(context, index);
+                                return;
+                              }
+                              setState(() {
+                                if (!selected.remove(path)) selected.add(path);
+                              });
+                            },
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.file(
+                            clicks[index],
+                            fit: BoxFit.cover,
+                            cacheWidth: 300, // Small copy = smooth scrolling
+                            errorBuilder: (context, error, stack) =>
+                                const ColoredBox(
+                                  color: Color.fromARGB(255, 32, 31, 31),
+                                  child: Icon(
+                                    Icons.broken_image_outlined,
+                                    color: Colors.white38,
+                                  ),
+                                ),
+                          ),
+                          if (selecting)
+                            Positioned(
+                              right: 7,
+                              bottom: 7,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: checked ? blue : Colors.black38,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: SizedBox.square(
+                                  dimension: 22,
+                                  child: checked
+                                      ? const Icon(
+                                          Icons.check,
+                                          size: 16,
+                                          color: Colors.white,
+                                        )
+                                      : null,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+      ),
     );
   }
 }
@@ -147,12 +376,10 @@ class _ClickViewerState extends State<_ClickViewer> {
         ),
 
         actions: [
-          SaveToPhotosButton(photo: photo), // NEW: saves the current click
-          IconButton(
-            onPressed: () => _delete(photo),
-            icon: const Icon(CupertinoIcons.delete),
-            tooltip: 'Delete photo',
-          ),
+          SaveToPhotosButton(
+            photo: photo,
+            shot: true,
+          ), // NEW: saves the current click
           IconButton(
             onPressed: () => _delete(photo),
             icon: const Icon(CupertinoIcons.delete),
@@ -170,80 +397,14 @@ class _ClickViewerState extends State<_ClickViewer> {
           _current = i;
           _zoomed = false;
         }),
-        itemBuilder: (context, i) => _ZoomableClick(
+        itemBuilder: (context, i) => ZoomablePhoto(
           key: ValueKey(clicks[i].path),
-          photo: clicks[i],
+          child: Image.file(clicks[i], fit: BoxFit.contain),
           onZoomChanged: (zoomed) {
             if (i == _current && zoomed != _zoomed) {
               setState(() => _zoomed = zoomed);
             }
           },
-        ),
-      ),
-    );
-  }
-}
-
-/// One page of the viewer
-class _ZoomableClick extends StatefulWidget {
-  const _ZoomableClick({
-    super.key,
-    required this.photo,
-    required this.onZoomChanged,
-  });
-
-  final File photo;
-  final ValueChanged<bool> onZoomChanged;
-
-  @override
-  State<_ZoomableClick> createState() => _ZoomableClickState();
-}
-
-class _ZoomableClickState extends State<_ZoomableClick> {
-  final TransformationController _transform = TransformationController();
-  Offset _doubleTapAt = Offset.zero;
-  bool _zoomed = false;
-
-  @override
-  void dispose() {
-    _transform.dispose();
-    super.dispose();
-  }
-
-  void _setZoomed(bool value) {
-    if (value == _zoomed) return;
-    setState(() => _zoomed = value);
-    widget.onZoomChanged(value);
-  }
-
-  void _onDoubleTap() {
-    if (_zoomed) {
-      _transform.value = Matrix4.identity();
-      _setZoomed(false);
-    } else {
-      const scale = 2.0;
-      final p = _doubleTapAt;
-      _transform.value = Matrix4.identity()
-        ..translate(-p.dx * (scale - 1), -p.dy * (scale - 1))
-        ..scale(scale);
-      _setZoomed(true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onDoubleTapDown: (details) => _doubleTapAt = details.localPosition,
-      onDoubleTap: _onDoubleTap,
-      child: InteractiveViewer(
-        transformationController: _transform,
-        minScale: 1,
-        maxScale: 5,
-        panEnabled: _zoomed,
-        onInteractionEnd: (_) =>
-            _setZoomed(_transform.value.getMaxScaleOnAxis() > 1.01),
-        child: SizedBox.expand(
-          child: Image.file(widget.photo, fit: BoxFit.contain),
         ),
       ),
     );

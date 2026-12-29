@@ -1,0 +1,2 @@
+# Usernames
+Applied the username function and populated existing accounts. New signed-in profiles request their handle during settings load. The authenticated account ID determines ownership. Checked that the simulator cache matched the assigned database handle after relaunch. 50 tests passed, including mocked conflict handling, normalization and guest rejection. Live renames across two accounts remain untested.
